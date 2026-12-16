@@ -77,6 +77,7 @@
       </MenuItem>
       <MenuItem Header="_Assets">
         <MenuItem Header="Import Media…" Click="ImportMedia_Click"/>
+        <MenuItem Header="Add Splicer Test Card" Click="AddTestCard_Click"/>
         <MenuItem Header="Create H.264 Version" Click="CreateVersion_Click"/>
         <MenuItem Header="Re-optimize Selected" Click="CreateVersion_Click"/>
         <MenuItem Header="Encode HAP" Click="EncodeHap_Click"/>

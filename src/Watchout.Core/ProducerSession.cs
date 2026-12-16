@@ -1783,6 +1783,40 @@ public sealed class ProducerSession
         return Show.Assets.First(a => a.Id == media.Id);
     }
 
+    public Asset AddTestCard(bool placeOnLayer = true)
+    {
+        if (Show is null) NewShow();
+        var existing = Show!.Assets.FirstOrDefault(TestCard.IsTestCard);
+        var media = TestCard.Media(Show.Displays, existing?.Id);
+        ApplyImported(media);
+        if (!placeOnLayer)
+        {
+            Select(SelectionKind.Asset, media.Id);
+            return Show.Assets.First(a => a.Id == media.Id);
+        }
+
+        string? layerId = null;
+        Mutate(show =>
+        {
+            var tl = ActiveTimelineOf(show);
+            layerId = tl?.Layers.LastOrDefault(l => l.Enabled && !l.Locked)?.Id;
+        }, record: false);
+        var cue = AddCueFromAsset(media.Id, layerId, 0);
+        if (cue is not null)
+        {
+            var wall = StageGeometry.WallRect(Show.Displays);
+            Mutate(show =>
+            {
+                var target = show.Timelines.SelectMany(t => t.Cues).FirstOrDefault(c => c.Id == cue.Id);
+                if (target is null || wall is not { } w) return;
+                target.Position = new Vec3 { X = Math.Round(w.X), Y = Math.Round(w.Y), Z = 0 };
+                target.Scale = new Vec2 { X = 100, Y = 100 };
+            }, record: false);
+        }
+        Log("Splicer test card is on the timeline across the whole wall. Press Space, then watch the sweep bar cross each display seam.");
+        return Show.Assets.First(a => a.Id == media.Id);
+    }
+
     public Asset ConnectNdi(string sourceName, string? captureDeviceId = null, bool announce = true) =>
         ImportNdi(sourceName, captureDeviceId, placeOnLayer: true, announce);
 

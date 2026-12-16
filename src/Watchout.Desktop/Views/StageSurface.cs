@@ -417,6 +417,8 @@ public sealed class StageSurface : Canvas
             {
                 proc.Kind = asset?.Url ?? proc.Kind;
                 proc.LocalTime = ev.LocalTime;
+                if (TestCard.IsTestCard(asset))
+                    proc.Tiles = TestCard.Tiles(show.Displays, rect, proc.Width, proc.Height);
                 proc.InvalidateVisual();
             }
             else if (media is CaptureLayer capture)

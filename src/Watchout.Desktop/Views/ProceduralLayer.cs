@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Media;
+using Watchout.Core.Stage;
 
 namespace Watchout.Desktop.Views;
 
@@ -7,6 +8,7 @@ public sealed class ProceduralLayer : FrameworkElement
 {
     public string Kind { get; set; } = "procedural:aurora";
     public double LocalTime { get; set; }
+    public IReadOnlyList<TestCardTile> Tiles { get; set; } = [];
 
     protected override void OnRender(DrawingContext dc)
     {
@@ -14,6 +16,11 @@ public sealed class ProceduralLayer : FrameworkElement
         var h = ActualHeight;
         if (w <= 0 || h <= 0) return;
         var t = LocalTime / 1000.0;
+        if (TestCard.IsTestCardUrl(Kind))
+        {
+            TestCardRenderer.Render(dc, w, h, LocalTime, Tiles);
+            return;
+        }
         if (Kind.Contains("ndi", StringComparison.OrdinalIgnoreCase))
         {
             dc.DrawRectangle(new SolidColorBrush(Color.FromRgb(8, 16, 24)), null, new Rect(0, 0, w, h));

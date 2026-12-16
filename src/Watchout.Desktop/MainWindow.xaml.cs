@@ -437,6 +437,8 @@ public partial class MainWindow : Window
         App.Session.ConnectCaptures(CaptureHub.Devices.Select(d => (d.Id, d.Name)));
     }
 
+    void AddTestCard_Click(object sender, RoutedEventArgs e) => App.Session.AddTestCard();
+
     void About_Click(object sender, RoutedEventArgs e)
     {
         MessageBox.Show(this,
