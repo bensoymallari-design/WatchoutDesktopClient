@@ -33,6 +33,17 @@ Opening an old Electron `.watch.json` prefers the original H.264 file over a lef
 
 Loop a file with **Loop** checked. The decoder restarts when the clip hits the end so Stage and the wall do not go black.
 
+## Splicer test card
+
+**Assets → Add Splicer Test Card** drops a live test card across the whole wall (Resolume / d3 style). It shows:
+
+- Pixel grid with X/Y coordinates
+- One labelled tile per display: name, output channel, resolution, stage X/Y
+- Colour bars, 0–100 % grey ramp, circles, diagonals, corner markers and a 1 px checkerboard (shows scaling by a processor)
+- A white **sync sweep bar**, a flashing box and a `HH:MM:SS:FF` clock. With two LED controllers, watch the bar cross the seam: any step or tear is frame offset between the outputs.
+
+The tiles follow the cue, so move or scale the card and each tile still lines up with the real display.
+
 ## NDI and capture into WatchMe
 
 **NDI (typical)**
