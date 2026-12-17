@@ -529,4 +529,5 @@ public sealed class MediaProbe
     public int Channels { get; set; }
     public int BitDepth { get; set; }
     public string PixelFormat { get; set; } = "";
+    public string ColorTransfer { get; set; } = "";
 }

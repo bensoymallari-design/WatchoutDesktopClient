@@ -393,6 +393,9 @@ public static class GpuEngine
         if (text.Length == 0) return;
         _wallKindLogged = true;
         App.Session.Log(text, OutputPictureCause.Level(cause));
+        if (cause is OutputPictureKind.DecodeFailed or OutputPictureKind.WaitingFirstFrame or OutputPictureKind.Stalled
+            && key.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
+            MediaLibrary.RequestCompatForFile(FilePath(key), "DXVA did not deliver a picture");
     }
 
     static string FilePath(string key) =>

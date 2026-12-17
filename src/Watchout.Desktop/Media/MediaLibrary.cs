@@ -70,10 +70,15 @@ public static class MediaLibrary
             session.ApplyImported(media);
             ids.Add(media.Id);
 
-            if (Codecs.ClientPlayWarning(probe.Codec, dest) is { } warn)
+            var autoCompat = prepared is null
+                && FfmpegTools.Available
+                && Codecs.CompatibilityReason(media.Kind, probe.Codec, dest, probe.BitDepth, probe.Fps, probe.Width, probe.Height) is not null;
+            if (autoCompat)
+                StartCompat(session, media.Id, null);
+            else if (Codecs.ClientPlayWarning(probe.Codec, dest) is { } warn)
                 session.Log($"{Path.GetFileName(src)} — {warn}", "warn");
 
-            if (prepared is null && FfmpegTools.Available && MediaPolicy.ShouldBuildFullProxy(bytes, probe.Width, probe.Height)
+            if (!autoCompat && prepared is null && FfmpegTools.Available && MediaPolicy.ShouldBuildFullProxy(bytes, probe.Width, probe.Height)
                 && (Codecs.NeedsH264Transcode(probe.Codec, dest) || WavHeader.NeedsStereoDownmix(probe.Channels)))
             {
                 var id = media.Id;
@@ -111,6 +116,139 @@ public static class MediaLibrary
             }
         }
         return ids;
+    }
+
+    static readonly object CompatLock = new();
+    static readonly HashSet<string> CompatBusy = [];
+    static readonly HashSet<string> CompatFailed = [];
+    static bool _compatScanQueued;
+    static bool _ffmpegNagged;
+
+    /// <summary>
+    /// Checks the clips on the timeline shortly after the show changes and builds
+    /// an 8-bit H.264 version for any that DXVA cannot play (HEVC, 10-bit/HDR, 120 fps, AV1, VP9, ProRes).
+    /// </summary>
+    public static void ScheduleCompatScan(ProducerSession session)
+    {
+        lock (CompatLock)
+        {
+            if (_compatScanQueued) return;
+            _compatScanQueued = true;
+        }
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(1500);
+            lock (CompatLock) _compatScanQueued = false;
+            Ui(session, () => ScanCompat(session));
+        });
+    }
+
+    static void ScanCompat(ProducerSession session)
+    {
+        var show = session.Show;
+        if (show is null) return;
+        var used = new HashSet<string>();
+        foreach (var cue in show.Timelines.SelectMany(t => t.Cues))
+            if (!string.IsNullOrEmpty(cue.AssetId)) used.Add(cue.AssetId);
+        foreach (var asset in show.Assets.ToList())
+        {
+            if (!used.Contains(asset.Id) || Codecs.HasCompatVersion(asset)) continue;
+            if (Codecs.CompatibilityReason(asset) is null) continue;
+            StartCompat(session, asset.Id, null);
+        }
+    }
+
+    /// <summary>Output or Stage could not decode this file: build the compatibility version even if its tags looked fine.</summary>
+    public static void RequestCompatForFile(string playbackPath, string why)
+    {
+        var d = Application.Current?.Dispatcher;
+        if (d is null) return;
+        d.BeginInvoke(() =>
+        {
+            var session = App.Session;
+            var target = SafeFullPath(playbackPath);
+            var asset = session.Show?.Assets.FirstOrDefault(a =>
+                a.Kind == AssetKind.Video && string.Equals(SafeFullPath(Codecs.TryFileUrl(Codecs.PlaybackPath(a)) ?? Codecs.PlaybackPath(a)), target, StringComparison.OrdinalIgnoreCase));
+            if (asset is not null) StartCompat(session, asset.Id, why);
+        });
+    }
+
+    public static void RequestCompatForAsset(string? assetId, string why)
+    {
+        if (string.IsNullOrEmpty(assetId)) return;
+        var d = Application.Current?.Dispatcher;
+        d?.BeginInvoke(() => StartCompat(App.Session, assetId, why));
+    }
+
+    static string SafeFullPath(string path)
+    {
+        try { return Path.GetFullPath(path); } catch { return path; }
+    }
+
+    static void StartCompat(ProducerSession session, string assetId, string? forcedReason)
+    {
+        var asset = session.Show?.Assets.FirstOrDefault(a => a.Id == assetId);
+        if (asset is null || asset.Kind != AssetKind.Video || Codecs.HasCompatVersion(asset)) return;
+        var reason = forcedReason ?? Codecs.CompatibilityReason(asset);
+        if (reason is null) return;
+        var file = !string.IsNullOrEmpty(asset.OriginalPath) && File.Exists(asset.OriginalPath) ? asset.OriginalPath : null;
+        if (file is null) return;
+        if (!FfmpegTools.Available && _ffmpegNagged) return;
+        lock (CompatLock)
+        {
+            if (CompatFailed.Contains(assetId) || !CompatBusy.Add(assetId)) return;
+        }
+
+        var name = asset.Name;
+        var dest = Path.Combine(App.DataDir(), "media", "proxies", Codecs.CompatDestName(assetId));
+        session.Log($"{name} — {reason}. WatchMe is making an 8-bit H.264 compatibility version in the background and will switch playback to it when it is ready.", "warn");
+        _ = Task.Run(async () =>
+        {
+            var failed = false;
+            try
+            {
+                if (!FfmpegTools.Available) await FfmpegTools.DetectAsync();
+                if (!FfmpegTools.Available)
+                {
+                    failed = true;
+                    if (!_ffmpegNagged)
+                    {
+                        _ffmpegNagged = true;
+                        UiLog(session, $"{name} needs a compatibility version but ffmpeg was not found. Install ffmpeg (winget install Gyan.FFmpeg) and restart WatchMe.", "error");
+                    }
+                    return;
+                }
+                Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                if (!File.Exists(dest))
+                {
+                    var probe = await FfmpegTools.ProbeAsync(file);
+                    UiLog(session, $"Converting {name} → 8-bit H.264 ({probe.Width}×{probe.Height}, {probe.Fps:0} fps) at up to {Codecs.CompatMaxWidth} px wide and {Codecs.CompatMaxFps:0} fps. Large 4K clips take a few minutes.");
+                    var (ok, error) = await FfmpegTools.TranscodeCompatAsync(file, dest, probe);
+                    if (!ok)
+                    {
+                        failed = true;
+                        UiLog(session, $"{name} — compatibility conversion failed: {error}", "error");
+                        return;
+                    }
+                }
+                var url = MediaImport.ToFileUrl(dest);
+                Ui(session, () => session.PushAssetRevision(assetId, url, dest,
+                    $"Compatibility version ready — {name} now plays as 8-bit H.264 (≤{Codecs.CompatMaxFps:0} fps, ≤{Codecs.CompatMaxWidth} px)"));
+            }
+            catch (Exception ex)
+            {
+                failed = true;
+                UiLog(session, $"{name} — compatibility conversion failed: {ex.Message}", "error");
+            }
+            finally
+            {
+                lock (CompatLock)
+                {
+                    CompatBusy.Remove(assetId);
+                    if (failed) CompatFailed.Add(assetId);
+                }
+            }
+        });
     }
 
     public static async Task CreateVersionAsync(string assetId, ProducerSession session)

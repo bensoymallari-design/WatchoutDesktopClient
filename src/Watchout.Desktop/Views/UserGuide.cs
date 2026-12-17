@@ -42,7 +42,7 @@ public sealed class UserGuideWindow : Window
                     "Wake on LAN\n" +
                     "Select a Display, set the Runner MAC in Properties, then Output → Wake Display Node. Sends a UDP magic packet. The PC must allow WOL in firmware.\n\n" +
                     "Media versions\n" +
-                    "Select a clip → Assets → Create H.264 version. ffmpeg writes a new MP4 and stores it as a revision. Switch revisions in Properties without rebuilding cues. Watch folder (Preferences) auto-imports new files.\n\n" +
+                    "WatchMe converts clips DXVA cannot play (HEVC, AV1, VP9, ProRes, 10-bit / HDR, above 60 fps) to an 8-bit H.264 version automatically and switches Play to it; the Log says when it starts and finishes. Select a clip → Assets → Create H.264 version. ffmpeg writes a new MP4 and stores it as a revision. Switch revisions in Properties without rebuilding cues. Watch folder (Preferences) auto-imports new files.\n\n" +
                     "Color / GPU / HDR\n" +
                     "Show color space and 10-bit HDR are encode tags (Rec.709 / Rec.2020 / HLG / PQ). WatchMe’s WPF window is 8-bit. Pin WatchMe.exe to the discrete GPU in Windows Graphics settings.\n\n" +
                     "ST 2110 and NMOS\n" +

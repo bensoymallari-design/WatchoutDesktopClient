@@ -50,6 +50,7 @@ public partial class App : Application
                 Session.Log("Background task failed — " + args.Exception.GetBaseException().Message, "warn");
             args.SetObserved();
         };
+        Session.Changed += () => MediaLibrary.ScheduleCompatScan(Session);
         Session.PlaybackChanged += () =>
             GpuEngine.KickForPlay(Session.Show?.Timelines.Any(t => t.Playback == PlaybackState.Play) == true);
         if (e.Args.Any(a => a.Equals("--release-displays", StringComparison.OrdinalIgnoreCase)))

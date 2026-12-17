@@ -134,6 +134,77 @@ public static class Codecs
         return "This file is not 8-bit H.264 — Play can stay black. Use HandBrake Rec.709 H.264, or Assets → Create H.264 version.";
     }
 
+    public const string CompatSuffix = ".compat.mp4";
+    public const int CompatMaxWidth = 1920;
+    public const double CompatMaxFps = 60;
+
+    static readonly System.Text.RegularExpressions.Regex CompatCodec = new(
+        @"hevc|h\.?265|hev1|hvc1|vp8|vp9|av1|av01|theora|prores|apcn|apch|apco|apcs|ap4h|dnx|cfhd|cineform|notchlc|notch|dxv",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>
+    /// Null when the file is safe for Media Foundation / DXVA as is (8-bit H.264 up to 60 fps and 4K).
+    /// Otherwise the plain-language reason WatchMe builds a compatibility version.
+    /// </summary>
+    public static string? CompatibilityReason(AssetKind kind, string codec, string? filePath, int bitDepth, double fps, double width, double height)
+    {
+        if (kind != AssetKind.Video || string.IsNullOrWhiteSpace(filePath)) return null;
+        if (HapCodec.IsHap(codec, filePath)) return null;
+        if (CompatCodec.IsMatch(codec ?? ""))
+        {
+            var name = string.IsNullOrWhiteSpace(codec) ? "this codec" : codec.Split(' ', '+')[0].Trim().ToUpperInvariant();
+            return $"{name} video is not reliable on Windows DXVA";
+        }
+        if (bitDepth >= 10) return $"{bitDepth}-bit video";
+        if (fps > CompatMaxFps + 0.5) return $"{fps:0} fps is above {CompatMaxFps:0} fps";
+        if (width > 4096 || height > 4096) return "frame is larger than 4K";
+        return null;
+    }
+
+    public static string? CompatibilityReason(Asset asset) =>
+        string.IsNullOrWhiteSpace(asset.OriginalPath)
+            ? null
+            : CompatibilityReason(asset.Kind, asset.Codec, asset.OriginalPath, asset.BitDepth, asset.Fps, asset.Width, asset.Height);
+
+    public static bool HasCompatVersion(Asset asset) =>
+        !string.IsNullOrWhiteSpace(asset.ProxyPath)
+        && asset.ProxyPath.EndsWith(CompatSuffix, StringComparison.OrdinalIgnoreCase)
+        && File.Exists(asset.ProxyPath);
+
+    public static bool IsHdrTransfer(string? colorTransfer) =>
+        colorTransfer is not null
+        && (colorTransfer.Equals("smpte2084", StringComparison.OrdinalIgnoreCase)
+            || colorTransfer.Equals("arib-std-b67", StringComparison.OrdinalIgnoreCase));
+
+    public static string CompatDestName(string assetId) => $"{assetId}.v{ProxyVersion}{CompatSuffix}";
+
+    /// <summary>
+    /// 8-bit Rec.709 H.264, at most 60 fps and 1920 wide, with HDR tone-mapped to SDR.
+    /// This is the one shape Intel UHD DXVA opens reliably.
+    /// </summary>
+    public static string[] CompatTranscodeArgs(string src, string dest, string encoder, int width, int height, double fps, bool tonemap, int audioChannels)
+    {
+        var filters = new List<string>();
+        if (fps > CompatMaxFps + 0.5) filters.Add($"fps={CompatMaxFps:0}");
+        filters.Add(ProxyScaleFilter(width, height, CompatMaxWidth));
+        if (tonemap)
+            filters.Add("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv");
+        filters.Add("format=yuv420p");
+        var ac = WavHeader.NeedsStereoDownmix(audioChannels) || audioChannels <= 0 ? 2 : Math.Min(audioChannels, 8);
+        return
+        [
+            "-y", "-hide_banner", "-i", src,
+            "-map", "0:v:0", "-map", "0:a:0?", "-sn",
+            ..VideoEncoderArgs(encoder, OptimizePreset.Fast, false, "20", "veryfast", "high"),
+            "-vf", string.Join(",", filters),
+            "-pix_fmt", "yuv420p",
+            "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+            "-c:a", "aac", "-b:a", "192k", "-ac", ac.ToString(), "-ar", "48000",
+            "-movflags", "+faststart",
+            dest,
+        ];
+    }
+
     public static string SiblingH264Path(string filePath)
     {
         var ext = ExtOf(filePath);
@@ -237,13 +308,7 @@ public static class Codecs
         };
         var ac = WavHeader.NeedsStereoDownmix(audioChannels) || audioChannels <= 0 ? 2 : Math.Min(audioChannels, 8);
 
-        var videoCodec = encoder switch
-        {
-            "h264_nvenc" => new[] { "-c:v", "h264_nvenc", "-preset", preset == OptimizePreset.Fast ? "p1" : "p4", "-rc", "vbr", "-cq", crf, "-b:v", "0", "-profile:v", tenBit ? "main10" : "high" },
-            "h264_amf" => new[] { "-c:v", "h264_amf", "-quality", preset == OptimizePreset.Broadcast ? "quality" : "balanced", "-rc", "cqp", "-qp_i", crf, "-qp_p", crf, "-profile:v", "high" },
-            "h264_qsv" => new[] { "-c:v", "h264_qsv", "-preset", x264Preset, "-global_quality", crf, "-profile:v", "high" },
-            _ => new[] { "-c:v", "libx264", "-preset", x264Preset, "-crf", crf, "-profile:v", profile, "-level", tenBit ? "5.2" : "5.1" },
-        };
+        var videoCodec = VideoEncoderArgs(encoder, preset, tenBit, crf, x264Preset, profile);
 
         return
         [
@@ -257,6 +322,15 @@ public static class Codecs
             dest,
         ];
     }
+
+    static string[] VideoEncoderArgs(string encoder, OptimizePreset preset, bool tenBit, string crf, string x264Preset, string profile) =>
+        encoder switch
+        {
+            "h264_nvenc" => ["-c:v", "h264_nvenc", "-preset", preset == OptimizePreset.Fast ? "p1" : "p4", "-rc", "vbr", "-cq", crf, "-b:v", "0", "-profile:v", tenBit ? "main10" : "high"],
+            "h264_amf" => ["-c:v", "h264_amf", "-quality", preset == OptimizePreset.Broadcast ? "quality" : "balanced", "-rc", "cqp", "-qp_i", crf, "-qp_p", crf, "-profile:v", "high"],
+            "h264_qsv" => ["-c:v", "h264_qsv", "-preset", x264Preset, "-global_quality", crf, "-profile:v", "high"],
+            _ => ["-c:v", "libx264", "-preset", x264Preset, "-crf", crf, "-profile:v", profile, "-level", tenBit ? "5.2" : "5.1"],
+        };
 
     public static string[] HapEncodeArgs(string src, string dest, bool alpha = false)
     {
@@ -360,6 +434,7 @@ public static class Codecs
     /// </summary>
     public static string PlaybackPath(Asset asset)
     {
+        if (HasCompatVersion(asset)) return asset.ProxyPath!;
         if (!string.IsNullOrWhiteSpace(asset.OriginalPath) && File.Exists(asset.OriginalPath)
             && HapCodec.IsHap(asset.Codec, asset.OriginalPath))
             return asset.OriginalPath;
