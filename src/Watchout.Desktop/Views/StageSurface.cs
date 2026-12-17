@@ -692,6 +692,7 @@ public sealed class StageSurface : Canvas
         video.MediaFailed += (_, e) =>
         {
             App.Session.Log($"Media Foundation could not play {asset.Name} ({file}): {e.ErrorException.Message}", "error");
+            MediaLibrary.RequestCompatForAsset(asset.Id, "Media Foundation could not decode it");
             _dead.Add(ev.Cue.Id);
             _playing.Remove(ev.Cue.Id);
         };
@@ -751,9 +752,26 @@ public sealed class StageSurface : Canvas
         if (asset is { Kind: AssetKind.Video })
         {
             if (el is not MediaElement video) return false;
+            if (!VideoSourceMatches(video, asset)) return false;
             return video.ScrubbingEnabled == LiveComposite.FileRendererScrubs(!Editing, LiveHwndOnOutput());
         }
         return el is not CaptureLayer;
+    }
+
+    static bool VideoSourceMatches(MediaElement video, Asset asset)
+    {
+        if (video.Source is null) return true;
+        var path = Codecs.PlaybackPath(asset);
+        var file = Codecs.TryFileUrl(path) ?? (System.IO.File.Exists(path) ? path : null);
+        if (file is null) return true;
+        try
+        {
+            return string.Equals(System.IO.Path.GetFullPath(video.Source.LocalPath), System.IO.Path.GetFullPath(file), StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return true;
+        }
     }
 
     bool LiveHwndOnOutput()
@@ -827,7 +845,7 @@ public sealed class StageSurface : Canvas
                     _lastSeek[cueId] = now;
                     if (VideoSync.SoftwareOutputStuck(true, sinceAdvance, sinceSeek, sinceOpen, _catchUps[cueId]))
                     {
-                        LogSoftwareStuck(ev.Cue.Name);
+                        LogSoftwareStuck(ev.Cue.Name, ev.Cue.AssetId);
                         _dead.Add(cueId);
                         _playing.Remove(cueId);
                     }
@@ -835,7 +853,7 @@ public sealed class StageSurface : Canvas
                 }
                 if (VideoSync.SoftwareOutputStuck(true, sinceAdvance, sinceSeek, sinceOpen, _catchUps.GetValueOrDefault(cueId)))
                 {
-                    LogSoftwareStuck(ev.Cue.Name);
+                    LogSoftwareStuck(ev.Cue.Name, ev.Cue.AssetId);
                     _dead.Add(cueId);
                     _playing.Remove(cueId);
                     return;
@@ -863,7 +881,7 @@ public sealed class StageSurface : Canvas
                     _lastSeek[cueId] = now;
                     if (VideoSync.SoftwareOutputStuck(true, sinceAdvance, sinceSeek, sinceOpen, _catchUps[cueId]))
                     {
-                        LogSoftwareStuck(ev.Cue.Name);
+                        LogSoftwareStuck(ev.Cue.Name, ev.Cue.AssetId);
                         _dead.Add(cueId);
                         _playing.Remove(cueId);
                     }
@@ -899,8 +917,11 @@ public sealed class StageSurface : Canvas
         if (playing) video.Play();
     }
 
-    static void LogSoftwareStuck(string cueName) =>
+    static void LogSoftwareStuck(string cueName, string? assetId)
+    {
         App.Session.Log(OutputPictureCause.Message(OutputPictureKind.Stalled, cueName, null), "warn");
+        MediaLibrary.RequestCompatForAsset(assetId, "Output stopped delivering frames");
+    }
 
     static FrameworkElement Placeholder((double W, double H) native, string name, string color)
     {

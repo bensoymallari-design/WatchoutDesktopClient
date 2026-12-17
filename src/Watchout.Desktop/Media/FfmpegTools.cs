@@ -71,6 +71,7 @@ public static class FfmpegTools
             if (audio is { } ach && ach.TryGetProperty("channels", out var ch) && ch.ValueKind == JsonValueKind.Number)
                 channels = ch.GetInt32();
             var pix = video is { } px && px.TryGetProperty("pix_fmt", out var pf) ? pf.GetString() ?? "" : "";
+            var transfer = video is { } vt && vt.TryGetProperty("color_transfer", out var ctr) ? ctr.GetString() ?? "" : "";
             var bits = 8;
             if (video is { } vb && vb.TryGetProperty("bits_per_raw_sample", out var brs) && brs.ValueKind == JsonValueKind.String && int.TryParse(brs.GetString(), out var parsedBits))
                 bits = parsedBits;
@@ -87,6 +88,7 @@ public static class FfmpegTools
                 Channels = channels,
                 BitDepth = bits,
                 PixelFormat = pix,
+                ColorTransfer = transfer,
             };
         }
         catch
@@ -107,6 +109,31 @@ public static class FfmpegTools
         });
         if (result.Code != 0)
             throw new InvalidOperationException(Codecs.FfmpegUsefulError(result.Stderr));
+    }
+
+    public static async Task<(bool Ok, string Error)> TranscodeCompatAsync(string src, string dest, MediaProbe probe)
+    {
+        if (FfmpegPath is null) return (false, "ffmpeg not found");
+        var hdr = Codecs.IsHdrTransfer(probe.ColorTransfer);
+        var attempts = new List<(string Encoder, bool Tonemap)> { (H264Encoder, hdr) };
+        if (H264Encoder != "libx264") attempts.Add(("libx264", hdr));
+        if (hdr) attempts.Add(("libx264", false));
+        var part = dest[..^".mp4".Length] + ".part.mp4";
+        var error = "ffmpeg failed";
+        foreach (var (encoder, tonemap) in attempts)
+        {
+            try { if (File.Exists(part)) File.Delete(part); } catch { /* retry overwrites */ }
+            var args = Codecs.CompatTranscodeArgs(src, part, encoder, probe.Width, probe.Height, probe.Fps, tonemap, probe.Channels);
+            var result = await RunAsync(FfmpegPath, args);
+            if (result.Code == 0 && File.Exists(part) && new FileInfo(part).Length > 1024)
+            {
+                File.Move(part, dest, overwrite: true);
+                return (true, "");
+            }
+            error = Codecs.FfmpegUsefulError(result.Stderr);
+        }
+        try { if (File.Exists(part)) File.Delete(part); } catch { /* temp */ }
+        return (false, error);
     }
 
     public static async Task HapEncodeAsync(string src, string dest, bool alpha, IProgress<string>? progress)

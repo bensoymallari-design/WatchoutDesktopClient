@@ -203,4 +203,84 @@ public class CodecTests
         Assert.NotNull(back);
         Assert.Equal(Path.GetFullPath(path), Path.GetFullPath(back!));
     }
+
+    [Theory]
+    [InlineData("hevc + aac", 8, 60, 3840, 2160, true)]
+    [InlineData("vp9", 8, 30, 1920, 1080, true)]
+    [InlineData("av1 + opus", 8, 30, 1920, 1080, true)]
+    [InlineData("prores + pcm_s16le", 10, 30, 1920, 1080, true)]
+    [InlineData("h264 + aac", 10, 30, 1920, 1080, true)]
+    [InlineData("h264 + aac", 8, 120, 3840, 2160, true)]
+    [InlineData("h264 + aac", 8, 60, 3840, 2160, false)]
+    [InlineData("h264 + aac", 8, 29.97, 1920, 1080, false)]
+    [InlineData("hap", 8, 30, 1920, 1080, false)]
+    public void CompatibilityReasonFlagsWhatDxvaCannotPlay(string codec, int bits, double fps, double w, double h, bool flagged)
+    {
+        var reason = Codecs.CompatibilityReason(AssetKind.Video, codec, "clip.mp4", bits, fps, w, h);
+        Assert.Equal(flagged, reason is not null);
+    }
+
+    [Fact]
+    public void CompatibilityReasonIgnoresImagesAudioAndLiveSources()
+    {
+        Assert.Null(Codecs.CompatibilityReason(AssetKind.Image, "hevc", "a.png", 10, 120, 8000, 8000));
+        Assert.Null(Codecs.CompatibilityReason(AssetKind.Audio, "aac", "a.m4a", 0, 0, 0, 0));
+        Assert.Null(Codecs.CompatibilityReason(AssetKind.Video, "hevc", null, 10, 120, 3840, 2160));
+    }
+
+    [Fact]
+    public void CompatVersionBecomesThePlaybackFile()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "watchme-compat-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var original = Path.Combine(dir, "master.mp4");
+            var compat = Path.Combine(dir, Codecs.CompatDestName("asset_1"));
+            File.WriteAllText(original, "x");
+            var asset = new Asset { Id = "asset_1", Kind = AssetKind.Video, Codec = "hevc + aac", OriginalPath = original, BitDepth = 10 };
+            Assert.NotNull(Codecs.CompatibilityReason(asset));
+            Assert.False(Codecs.HasCompatVersion(asset));
+
+            File.WriteAllText(compat, "y");
+            asset.ProxyPath = compat;
+            Assert.True(Codecs.HasCompatVersion(asset));
+            Assert.Equal(compat, Codecs.PlaybackPath(asset));
+
+            var plain = new Asset { Id = "asset_2", Kind = AssetKind.Video, Codec = "h264 + aac", OriginalPath = original, ProxyPath = compat };
+            Assert.Equal(compat, Codecs.PlaybackPath(plain));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void CompatTranscodeArgsCap60FpsAnd1080WideAndTonemapHdr()
+    {
+        var args = Codecs.CompatTranscodeArgs("in.mp4", "out.mp4", "libx264", 3840, 2160, 119.88, tonemap: true, 2);
+        var vf = args[Array.IndexOf(args, "-vf") + 1];
+        Assert.Contains("fps=60", vf);
+        Assert.Contains("scale=1920:1080", vf);
+        Assert.Contains("tonemap=", vf);
+        Assert.EndsWith("format=yuv420p", vf);
+        Assert.Equal("yuv420p", args[Array.IndexOf(args, "-pix_fmt") + 1]);
+        Assert.Equal("out.mp4", args[^1]);
+
+        var sdr = Codecs.CompatTranscodeArgs("in.mp4", "out.mp4", "libx264", 1280, 720, 30, tonemap: false, 2);
+        var sdrVf = sdr[Array.IndexOf(sdr, "-vf") + 1];
+        Assert.DoesNotContain("fps=", sdrVf);
+        Assert.DoesNotContain("tonemap", sdrVf);
+        Assert.Contains("scale=1280:720", sdrVf);
+    }
+
+    [Fact]
+    public void HdrTransfersAreRecognised()
+    {
+        Assert.True(Codecs.IsHdrTransfer("smpte2084"));
+        Assert.True(Codecs.IsHdrTransfer("arib-std-b67"));
+        Assert.False(Codecs.IsHdrTransfer("bt709"));
+        Assert.False(Codecs.IsHdrTransfer(null));
+    }
 }
